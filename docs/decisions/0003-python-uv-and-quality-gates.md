@@ -14,7 +14,7 @@ The foundation must be reproducible on another engineer's machine and in CI. The
 - **Packaging and dependencies:** `uv` with a committed `uv.lock`; CI and onboarding use `uv sync --locked --dev`.
 - **Linting and formatting:** Ruff with a broad rule set (`E`, `F`, `I`, `B`, `UP`, `SIM`, `C4`, `PT`, `RUF`), 100-character lines, and `ruff format`.
 - **Typing:** mypy in strict mode across `src` and `tests`, with the Pydantic plugin.
-- **Testing:** pytest, pytest-cov (80% minimum with branch coverage), and a project layout using `src/rag_platform`.
+- **Testing:** pytest, pytest-cov (80% minimum combined line and branch coverage, with branch measurement enabled), and a project layout using `src/rag_platform`.
 - **CI:** GitHub Actions runs quality checks and a PostgreSQL integration job on pushes to `main` and on every pull request.
 - **Docker:** the application image and its CI build job are deferred to Day 05 of Sprint 001.
 

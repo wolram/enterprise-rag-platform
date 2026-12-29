@@ -3,7 +3,7 @@
 UV ?= uv
 COMPOSE ?= docker compose
 
-.PHONY: help install format lint typecheck test test-unit test-integration coverage check run db-up db-down db-logs
+.PHONY: help install format lint typecheck test test-unit test-integration coverage check run db-up db-down db-reset db-logs
 
 help: ## Show available targets
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z_-]+:.*## / {printf "  %-20s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -42,7 +42,10 @@ run: ## Start the API locally with autoreload
 db-up: ## Start PostgreSQL + pgvector and wait until it is healthy
 	$(COMPOSE) up -d --wait db
 
-db-down: ## Stop the database and remove its volume
+db-down: ## Stop the database, preserving its data volume
+	$(COMPOSE) down --remove-orphans
+
+db-reset: ## Stop the database and permanently delete its data volume
 	$(COMPOSE) down --volumes --remove-orphans
 
 db-logs: ## Follow database logs

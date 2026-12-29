@@ -28,7 +28,35 @@ def test_environment_variables_override_defaults(monkeypatch: pytest.MonkeyPatch
 
     assert settings.app_env == "test"
     assert settings.log_level == "DEBUG"
-    assert settings.database_url == ("postgresql://alice:p%40ss+word@db.internal:6543/knowledge")
+    assert settings.database_url == ("postgresql://alice:p%40ss%20word@db.internal:6543/knowledge")
+
+
+def test_database_url_encodes_reserved_database_characters(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("POSTGRES_DB", "knowledge base?copy")
+
+    settings = Settings(_env_file=None)
+
+    assert settings.database_url.endswith("/knowledge%20base%3Fcopy")
+
+
+def test_database_url_brackets_ipv6_literals(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("POSTGRES_HOST", "::1")
+
+    settings = Settings(_env_file=None)
+
+    assert settings.database_url == "postgresql://rag:rag_local_only@[::1]:5432/rag"
+
+
+def test_database_url_preserves_bracketed_ipv6_literals(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("POSTGRES_HOST", "[::1]")
+
+    settings = Settings(_env_file=None)
+
+    assert settings.database_url == "postgresql://rag:rag_local_only@[::1]:5432/rag"
 
 
 def test_invalid_log_level_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -146,6 +146,12 @@ curl -s http://127.0.0.1:8000/health
 make db-down
 ```
 
+`make db-down` stops and removes the container but keeps the named data volume, so the next `make db-up` resumes with the same data. To permanently delete the local database volume, run the destructive reset explicitly:
+
+```bash
+make db-reset
+```
+
 ## Configuration
 
 Settings are read from environment variables and from `.env` (see `.env.example`). Defaults are safe for local development only.
@@ -172,11 +178,12 @@ Settings are read from environment variables and from `.env` (see `.env.example`
 | `make test`          | `pytest` (unit tests, plus integration tests when the database is up) |
 | `make test-unit`     | `pytest tests/unit`                                                 |
 | `make test-integration` | `REQUIRE_DATABASE=1 pytest tests/integration`                    |
-| `make coverage`      | Unit tests only, with branch coverage; fails below 80%              |
+| `make coverage`      | Unit tests only, with branch measurement; fails below 80% total     |
 | `make check`         | Lint, type checking, and coverage exactly as CI runs them           |
 | `make run`           | Uvicorn with autoreload on `127.0.0.1:8000`                         |
 | `make db-up`         | Start PostgreSQL + pgvector and wait for health                     |
-| `make db-down`       | Stop the database and remove its volume                             |
+| `make db-down`       | Stop the database while preserving its data volume                  |
+| `make db-reset`      | Stop the database and permanently delete its data volume            |
 
 The CI workflow in [.github/workflows/ci.yml](.github/workflows/ci.yml) has two independent jobs:
 
@@ -188,7 +195,7 @@ The CI workflow in [.github/workflows/ci.yml](.github/workflows/ci.yml) has two 
 - **Unit tests** are fast and never touch the network or a database.
 - **Integration tests** exercise real adapters (starting with PostgreSQL + pgvector). They use the same `.env` configuration as the application and run against the Compose service.
 - **No paid calls**: tests must never depend on AWS Bedrock, Ollama, or any metered API. Future LLM and embedding providers will be tested through fakes at the port boundary.
-- **Coverage**: CI enforces at least 80% branch coverage for the current codebase; the domain-rule target is tracked as the project grows.
+- **Coverage**: CI enforces at least 80% combined line and branch coverage (`--cov-fail-under=80`) with branch measurement enabled. The domain-rule target is tracked as the project grows.
 
 ## Engineering workflow
 

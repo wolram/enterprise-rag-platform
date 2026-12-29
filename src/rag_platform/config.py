@@ -2,7 +2,7 @@
 
 from functools import lru_cache
 from typing import Literal
-from urllib.parse import quote_plus
+from urllib.parse import quote
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -34,12 +34,15 @@ class Settings(BaseSettings):
     @property
     def database_url(self) -> str:
         """Return a libpq-compatible connection URL."""
-        user = quote_plus(self.postgres_user)
-        password = quote_plus(self.postgres_password)
-        return (
-            f"postgresql://{user}:{password}"
-            f"@{self.postgres_host}:{self.postgres_port}/{self.postgres_db}"
-        )
+        user = quote(self.postgres_user, safe="")
+        password = quote(self.postgres_password, safe="")
+        database = quote(self.postgres_db, safe="")
+
+        host = self.postgres_host
+        if ":" in host and not (host.startswith("[") and host.endswith("]")):
+            host = f"[{host}]"
+
+        return f"postgresql://{user}:{password}@{host}:{self.postgres_port}/{database}"
 
 
 @lru_cache(maxsize=1)

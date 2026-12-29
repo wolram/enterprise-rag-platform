@@ -93,7 +93,7 @@ Not every line of code needs a ceremony. These are the quality gates for a compl
 - Integration tests use real local infrastructure started by Docker Compose and are marked with `@pytest.mark.integration`. They fail when `REQUIRE_DATABASE=1` and the database is unreachable; otherwise they skip with an explanation.
 - External model providers are tested through fakes that satisfy the domain `Protocol`. No test may call AWS Bedrock, Ollama, or another metered or non-deterministic service.
 - Assert behaviour and contracts, not implementation details.
-- CI enforces at least 80% branch coverage. New domain logic should be fully covered; do not lower the threshold to make a failing check pass.
+- CI enforces at least 80% combined line and branch coverage (`--cov-fail-under=80`) with branch measurement enabled. New domain logic should be fully covered; do not lower the threshold to make a failing check pass.
 
 ## Local checks
 
@@ -105,6 +105,7 @@ make typecheck            # mypy .
 make test                 # pytest (integration tests skip when the database is down)
 make db-up                # docker compose up -d --wait db
 make test-integration     # REQUIRE_DATABASE=1 pytest tests/integration
+make db-reset             # destructive: deletes the local PostgreSQL volume
 make check                # lint + typecheck + coverage, matching CI quality job
 ```
 
