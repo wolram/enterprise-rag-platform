@@ -1,0 +1,53 @@
+"""Unit tests for application settings."""
+
+import pytest
+from pydantic import ValidationError
+
+from rag_platform.config import Settings, get_settings
+
+
+def test_defaults_target_local_development() -> None:
+    settings = Settings(_env_file=None)
+
+    assert settings.app_name == "Enterprise RAG Platform"
+    assert settings.app_env == "local"
+    assert settings.log_level == "INFO"
+    assert settings.database_url == "postgresql://rag:rag_local_only@localhost:5432/rag"
+
+
+def test_environment_variables_override_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("APP_ENV", "test")
+    monkeypatch.setenv("LOG_LEVEL", "DEBUG")
+    monkeypatch.setenv("POSTGRES_USER", "alice")
+    monkeypatch.setenv("POSTGRES_PASSWORD", "p@ss word")
+    monkeypatch.setenv("POSTGRES_HOST", "db.internal")
+    monkeypatch.setenv("POSTGRES_PORT", "6543")
+    monkeypatch.setenv("POSTGRES_DB", "knowledge")
+
+    settings = Settings(_env_file=None)
+
+    assert settings.app_env == "test"
+    assert settings.log_level == "DEBUG"
+    assert settings.database_url == ("postgresql://alice:p%40ss+word@db.internal:6543/knowledge")
+
+
+def test_invalid_log_level_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LOG_LEVEL", "LOUD")
+
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)
+
+
+def test_invalid_postgres_port_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("POSTGRES_PORT", "70000")
+
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)
+
+
+def test_get_settings_is_cached() -> None:
+    get_settings.cache_clear()
+    try:
+        assert get_settings() is get_settings()
+    finally:
+        get_settings.cache_clear()
