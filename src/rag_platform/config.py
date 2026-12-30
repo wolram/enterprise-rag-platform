@@ -34,6 +34,10 @@ class Settings(BaseSettings):
     chunk_size: int = Field(default=800, ge=1, le=100_000)
     chunk_overlap: int = Field(default=120, ge=0)
 
+    embedding_model: str = Field(default="intfloat/multilingual-e5-small", min_length=1)
+    embedding_dimension: int = Field(default=384, ge=1, le=16_000)
+    embedding_batch_size: int = Field(default=32, ge=1, le=1024)
+
     @model_validator(mode="after")
     def _validate_chunking(self) -> Self:
         if self.chunk_overlap >= self.chunk_size:

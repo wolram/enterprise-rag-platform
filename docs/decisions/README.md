@@ -11,6 +11,7 @@ Architecture Decision Records (ADRs) capture decisions that are expensive to rev
 | [0003](0003-python-uv-and-quality-gates.md) | Python 3.12 with uv, Ruff, mypy, and pytest | Accepted | 2026-12-29 |
 | [0004](0004-postgresql-pgvector-as-initial-store.md) | PostgreSQL with pgvector as the initial store | Accepted | 2026-12-29 |
 | [0005](0005-content-addressed-documents-and-deterministic-ingestion.md) | Content-addressed documents and deterministic ingestion | Accepted | 2026-12-29 |
+| [0006](0006-local-embeddings-and-exact-cosine-search.md) | Local sentence-transformers embeddings and exact cosine search | Accepted | 2026-12-30 |
 
 ## Template
 

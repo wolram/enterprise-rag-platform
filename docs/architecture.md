@@ -1,6 +1,6 @@
 # Architecture
 
-> **Status:** Sprint 001, Day 02. This document describes both the implemented slices and the target architecture. Sections that are not yet built are explicitly marked as planned.
+> **Status:** Sprint 001, Day 03. This document describes both the implemented slices and the target architecture. Sections that are not yet built are explicitly marked as planned.
 
 ## 1. Purpose
 
@@ -76,7 +76,7 @@ api  ──────────────►  application  ─────
 - `api` translates HTTP requests into application calls and exposes Pydantic schemas. It does not contain retrieval or ingestion logic.
 - `main.py` is the composition root: it reads settings, configures logging, builds adapters, wires services, and mounts routes.
 
-## 3. Implemented slices (Days 01–02)
+## 3. Implemented slices (Days 01–03)
 
 ```mermaid
 flowchart LR
@@ -85,17 +85,26 @@ flowchart LR
     health --> schemas["HealthResponse<br/>(Pydantic)"]
     config["Settings<br/>(env + .env)"] --> api
 
-    uploader["Caller / future HTTP route"] --> service["IngestionService<br/>(application)"]
-    service --> loaders["DocumentLoader adapters<br/>PyMuPDF · TXT"]
-    service --> normalizer["normalize_text"]
-    service --> chunker["split_text<br/>(ChunkingConfig)"]
-    service --> repository["DocumentRepository<br/>in-memory adapter (Day 02)"]
+    caller["Caller / future HTTP routes"] --> ingestion["IngestionService<br/>(application)"]
+    ingestion --> loaders["DocumentLoader adapters<br/>PyMuPDF · TXT"]
+    ingestion --> normalizer["normalize_text"]
+    ingestion --> chunker["split_text<br/>(ChunkingConfig)"]
+    ingestion --> embed["EmbeddingProvider<br/>sentence-transformers (local, lazy)"]
+    ingestion --> repository["DocumentRepository + VectorStore<br/>PostgreSQL + pgvector · in-memory"]
+
+    caller --> search["SearchService<br/>(application)"]
+    search --> embed
+    search --> repository
+
+    migrate["SQL migrations<br/>make db-migrate"] --> repository
+    repository --> pg[("PostgreSQL 17<br/>pgvector")]
 
     tests["pytest<br/>unit + integration"] -. verifies .-> api
-    tests -. verifies .-> service
+    tests -. verifies .-> ingestion
+    tests -. verifies .-> search
     ci["GitHub Actions"] --> tests
     ci --> compose["Docker Compose"]
-    compose --> pg[("PostgreSQL 17<br/>pgvector")]
+    compose --> pg
     tests -. "SELECT extversion" .-> pg
 ```
 
@@ -104,42 +113,50 @@ Implemented packages:
 | Path | Responsibility today |
 | --- | --- |
 | `src/rag_platform/main.py` | Application factory, logging setup, router registration. |
-| `src/rag_platform/config.py` | Typed settings, validation, chunking configuration, and libpq-compatible database URL. |
+| `src/rag_platform/config.py` | Typed settings, validation, chunking + embedding configuration, and libpq-compatible database URL. |
 | `src/rag_platform/api/` | `GET /health`, OpenAPI metadata, response schema. HTTP ingestion/retrieval routes are planned for Day 04. |
-| `src/rag_platform/application/ingestion/` | `IngestionService`, text normalisation, and configurable overlapping chunking. |
-| `src/rag_platform/domain/` | Framework-free document entities, chunking rules, ingestion errors, and `DocumentLoader` / `DocumentRepository` ports. |
+| `src/rag_platform/application/ingestion/` | `IngestionService` (load, normalise, chunk, embed, persist), text normalisation, and configurable overlapping chunking. |
+| `src/rag_platform/application/retrieval/` | `SearchService` embedding queries and delegating exact similarity search through ports. |
+| `src/rag_platform/domain/` | Framework-free document, embedding, and search entities; chunking rules; domain errors; `DocumentLoader`, `EmbeddingProvider`, `DocumentRepository`, and `VectorStore` ports. |
 | `src/rag_platform/infrastructure/document_loaders/` | PyMuPDF PDF loader and encoding-aware plain-text loader. |
-| `src/rag_platform/infrastructure/database/` | In-memory `DocumentRepository` adapter for tests and pre-database local use. PostgreSQL adapter is planned for Day 03. |
-| `src/rag_platform/infrastructure/embeddings/`, `llm/` | Package boundaries for provider adapters (planned). |
+| `src/rag_platform/infrastructure/embeddings/` | Lazy local sentence-transformers provider with E5 prefixes, batching, and vector validation. AWS Bedrock adapter is planned. |
+| `src/rag_platform/infrastructure/database/` | PostgreSQL + pgvector repository, packaged SQL migrations and migration runner, plus an in-memory repository/vector store for tests. |
+| `src/rag_platform/infrastructure/llm/` | Package boundary for LLM provider adapters (planned). |
 | `infra/postgres/init/` | First-boot SQL enabling the `vector` extension. |
 
-## 4. Planned components
+## 4. Components and contracts
 
 ### 4.1 Ports
 
 Ports are small `typing.Protocol` contracts defined in `domain/interfaces`. They exist only where substitution, isolation, or testing requires them.
 
-| Port | Responsibility | Planned adapters |
+| Port | Responsibility | Adapters |
 | --- | --- | --- |
-| `EmbeddingProvider` | Embed a batch of document chunks and embed a single query. | `sentence-transformers` (default, local), AWS Bedrock (opt-in). |
-| `LLMProvider` | Generate a grounded answer from a prompt and retrieved context. | Ollama (default, local), AWS Bedrock Converse API (opt-in). |
-| `DocumentLoader` | Extract normalised text plus page/section metadata from a file. | PyMuPDF (PDF), plain-text loader. |
-| `ChunkRepository` / `VectorStore` | Persist chunks, embeddings, and metadata; execute similarity search with filters. | PostgreSQL + pgvector. |
-| `DocumentStorage` | Store original source documents. | Local filesystem (default), Amazon S3 (later epic). |
+| `EmbeddingProvider` | Embed a batch of document chunks and embed a single query. | `sentence-transformers` (implemented local default), AWS Bedrock (planned opt-in). |
+| `LLMProvider` | Generate a grounded answer from a prompt and retrieved context. | Ollama (planned default), AWS Bedrock Converse API (planned opt-in). |
+| `DocumentLoader` | Extract text plus page metadata from a file. | PyMuPDF PDF and plain-text loaders (implemented). |
+| `DocumentRepository` / `VectorStore` | Persist documents, chunks, embeddings, and metadata; execute similarity search with filters. | PostgreSQL + pgvector and in-memory adapters (implemented). |
+| `DocumentStorage` | Store original source documents. | Local filesystem (planned), Amazon S3 (later epic). |
 
-The first port to be implemented is `EmbeddingProvider` on Day 03:
+The implemented `EmbeddingProvider` contract (returns immutable validated vectors):
 
 ```python
+from collections.abc import Sequence
 from typing import Protocol
+
+from rag_platform.domain.entities.embeddings import Embedding
 
 
 class EmbeddingProvider(Protocol):
-    def embed_documents(self, texts: list[str]) -> list[list[float]]: ...
+    @property
+    def dimension(self) -> int: ...
 
-    def embed_query(self, text: str) -> list[float]: ...
+    def embed_documents(self, texts: Sequence[str]) -> list[Embedding]: ...
+
+    def embed_query(self, text: str) -> Embedding: ...
 ```
 
-### 4.2 Ingestion pipeline (steps 1–6 implemented on Day 02; steps 7–8 planned for Day 03)
+### 4.2 Ingestion pipeline (steps 1–8 implemented; HTTP upload on Day 04)
 
 1. Accept a PDF or TXT file and validate type and size. The application service accepts `(filename, content)` today; the HTTP upload route is planned for Day 04.
 2. Compute a SHA-256 content hash. If the document already exists, return the existing record (idempotent ingestion).
@@ -147,38 +164,39 @@ class EmbeddingProvider(Protocol):
 4. Normalise text (NFKC, line endings, whitespace, control and invisible characters).
 5. Split text into overlapping chunks using configurable character size and overlap.
 6. Attach metadata to every chunk: document ID, filename, page, chunk index, content hash, and deterministic chunk ID.
-7. Embed chunks in batches through `EmbeddingProvider` (planned Day 03).
-8. Persist document, chunks, and vectors in one transaction (planned Day 03). Reprocessing the same content must not duplicate chunks.
+7. Embed chunks in batches through `EmbeddingProvider`, validating dimensions, finiteness, and non-zero vectors.
+8. Persist document, chunks, and vectors in one transaction. Reprocessing the same content returns the existing document and never duplicates chunks.
 
-See [ADR-0005](decisions/0005-content-addressed-documents-and-deterministic-ingestion.md) for the identity, deterministic ID, and page-scoped chunking decisions.
+See [ADR-0005](decisions/0005-content-addressed-documents-and-deterministic-ingestion.md) for the identity, deterministic ID, and page-scoped chunking decisions, and [ADR-0006](decisions/0006-local-embeddings-and-exact-cosine-search.md) for the embedding and exact cosine search decisions.
 
 ### 4.3 Retrieval and (later) grounded answering
 
-1. Embed the user query with the same provider used at ingestion time.
-2. Run vector similarity search with optional metadata filters (document, source/filename).
+1. Embed the user query with the same provider used at ingestion time (implemented in `SearchService`).
+2. Run vector similarity search with optional metadata filters (implemented for exact cosine search with `filename` and `document_id` filters).
 3. (Later) combine with PostgreSQL full-text search and rerank candidates.
-4. Return chunks with scores and source references.
+4. Return chunks with scores and source references (implemented at the application boundary as `SearchResult`; HTTP serialization is planned for Day 04).
 5. (Later) build a grounded prompt from the top-ranked chunks, call the LLM provider, and return an answer with citations. If evidence is insufficient, the system should say so rather than invent an answer.
 
 ## 5. Data and storage
 
-PostgreSQL is the single system of record for the first release. The `vector` extension is enabled by `infra/postgres/init/001-enable-vector.sql` when the container initialises a fresh volume. The vector column dimension will match the configured embedding model (384 for `intfloat/multilingual-e5-small`).
+PostgreSQL is the single system of record for the first release. The `vector` extension is enabled by `infra/postgres/init/001-enable-vector.sql` when the container initialises a fresh volume, and the first packaged migration also runs `CREATE EXTENSION IF NOT EXISTS vector`.
 
-Planned tables (Day 03):
+Current schema (migration `0001_documents_and_chunks`):
 
-- `documents` — identity, filename, media type, SHA-256 hash (unique), status, timestamps.
-- `chunks` — document reference, page, chunk index, text, token/character counts, metadata, embedding vector.
+- `documents` — `id` UUID primary key, `filename`, `format` (`pdf` or `txt`), `content_hash` SHA-256 with unique constraint and length check, `created_at`.
+- `chunks` — `id` UUID primary key, `document_id` foreign key with cascade delete, `chunk_index`, `text`, `page` (nullable), `filename`, `content_hash`, `character_count`, `embedding vector(384)`, `created_at`, unique `(document_id, chunk_index)`.
+- B-tree indexes support `document_id` and `filename` filters. Exact cosine search orders by `1 - (embedding <=> query::vector)` with deterministic ID tie-breaking; an approximate ANN index is intentionally deferred (ADR-0004, ADR-0006).
 
-Schema migrations will be introduced with the first persistent model; no database schema exists yet. Day 02 persists ingested documents and chunks in an in-memory repository adapter only.
+Migrations live inside the package at `src/rag_platform/infrastructure/database/migrations`, are applied idempotently by `make db-migrate` (`python -m rag_platform.infrastructure.database.migrate`), and are tracked in `schema_migrations`. The `vector(384)` dimension matches the default `intfloat/multilingual-e5-small` model; changing model dimension requires a migration and re-embedding. An in-memory repository/vector store mirrors the same contracts for tests and local flows.
 
 ## 6. Cross-cutting concerns
 
-- **Configuration:** `pydantic-settings` reads environment variables and `.env`; defaults are local-only. Chunking is configured with `CHUNK_SIZE` and `CHUNK_OVERLAP`, validated so overlap is smaller than size. `.env` is ignored by Git; `.env.example` documents required values.
+- **Configuration:** `pydantic-settings` reads environment variables and `.env`; defaults are local-only. Chunking uses `CHUNK_SIZE` and `CHUNK_OVERLAP`; embeddings use `EMBEDDING_MODEL`, `EMBEDDING_DIMENSION`, and `EMBEDDING_BATCH_SIZE`. `.env` is ignored by Git; `.env.example` documents required values.
 - **Secrets:** never committed. AWS credentials, when supported, come from the standard AWS credential chain and are never stored in code or settings files.
 - **Logging:** standard logging configured from `LOG_LEVEL` today; structured request-scoped logging is planned for Day 04, with OpenTelemetry tracing in a later epic.
-- **Error handling:** standardised API error envelopes are planned for Day 04. Domain errors will map to stable HTTP responses at the adapter boundary.
-- **Testing:** unit tests isolate the core with fake ports; integration tests use real PostgreSQL + pgvector through Compose; no test may call a paid API.
-- **Cost control:** local models are the default. Cloud adapters are explicit opt-ins and will be tested with fakes only.
+- **Error handling:** standardised API error envelopes are planned for Day 04. Domain errors (`EmbeddingError`, `InvalidQueryError`, and ingestion errors) map to stable HTTP responses at the adapter boundary.
+- **Testing:** unit tests isolate the core with fake ports and never download embedding models; integration tests exercise real PDF/TXT loaders and PostgreSQL + pgvector through Compose (database tests skip when PostgreSQL is unavailable unless `REQUIRE_DATABASE=1`). No test may call a paid API.
+- **Cost control:** local models are the default; sentence-transformers runs on CPU and lazy-loads weights on first real use. Cloud adapters are explicit opt-ins and will be tested with fakes only.
 
 ## 7. Deployment evolution
 
@@ -191,3 +209,4 @@ The first release runs locally: Python process via `uv` plus PostgreSQL in Docke
 - [ADR-0003: Python 3.12 with uv, Ruff, mypy, and pytest](decisions/0003-python-uv-and-quality-gates.md)
 - [ADR-0004: PostgreSQL with pgvector as the initial store](decisions/0004-postgresql-pgvector-as-initial-store.md)
 - [ADR-0005: Content-addressed documents and deterministic ingestion](decisions/0005-content-addressed-documents-and-deterministic-ingestion.md)
+- [ADR-0006: Local sentence-transformers embeddings and exact cosine search](decisions/0006-local-embeddings-and-exact-cosine-search.md)

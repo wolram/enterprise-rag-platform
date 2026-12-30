@@ -4,7 +4,7 @@ A production-oriented Retrieval-Augmented Generation (RAG) platform with modular
 
 The goal is not another chat demo. It is a knowledge-retrieval service built the way a real engineering team would build it: explicit contracts, reproducible environments, automated quality gates, and measurable retrieval quality.
 
-> **Current status — Sprint 001, Day 02 (Document Ingestion).** The repository ships the engineering foundation plus the ingestion core: PDF/TXT loaders, text normalisation, configurable overlapping chunking, deterministic metadata and content hashing, and idempotent ingestion behind domain ports. Embeddings, PostgreSQL persistence, vector search, and HTTP ingestion endpoints arrive on Days 3–4 and are tracked in the [roadmap](#roadmap).
+> **Current status — Sprint 001, Day 03 (Embeddings & Vector Storage).** The repository ships the engineering foundation, the ingestion core (PDF/TXT loaders, normalisation, configurable chunking, deterministic metadata, idempotent ingestion), local sentence-transformers embeddings, PostgreSQL + pgvector persistence with SQL migrations, and exact cosine similarity search with metadata filters. HTTP ingestion and retrieval endpoints arrive on Day 4 and are tracked in the [roadmap](#roadmap).
 
 ## What works today
 
@@ -17,13 +17,18 @@ The goal is not another chat demo. It is a knowledge-retrieval service built the
   - Plain-text loader with UTF-8, BOM-marked UTF-16/UTF-32, and CP1252/Latin-1 decoding.
   - Deterministic text normalisation (NFKC, line endings, whitespace, control and invisible characters).
   - Configurable overlapping chunking (`CHUNK_SIZE`, `CHUNK_OVERLAP`) that respects word boundaries.
-  - SHA-256 content hashing, deterministic UUIDv5 document/chunk IDs, and idempotent re-ingestion (in-memory repository adapter until Day 03).
+  - SHA-256 content hashing, deterministic UUIDv5 document/chunk IDs, and idempotent re-ingestion.
+- Embedding and vector storage core:
+  - `EmbeddingProvider` port with a lazy, CPU-first local sentence-transformers provider (`intfloat/multilingual-e5-small`, 384 dimensions, E5 query/passage prefixes, batching, vector validation).
+  - Ingestion embeds chunks in batches and persists documents, chunks, and vectors in one PostgreSQL transaction.
+  - Packaged SQL migrations (`make db-migrate`) creating `documents`, `chunks`, and a `vector(384)` column with a unique content-hash constraint.
+  - `SearchService` for exact cosine similarity search with optional filename and document-ID filters, plus an in-memory store implementing the same contracts for tests.
 - Reproducible dependency management with `uv` and a committed lockfile.
 - Ruff (lint + format), mypy in strict mode, and pytest with coverage thresholds.
 - GitHub Actions pipeline: lint, formatting, typing, unit tests with coverage, and a PostgreSQL + pgvector integration job.
 - MIT license.
 
-**Not implemented yet:** HTTP upload/retrieval endpoints, PostgreSQL persistence and schema migrations, embeddings, vector search, LLM providers, Ragas evaluation, OpenTelemetry, authentication, and AWS deployment. The ingestion pipeline is currently invoked programmatically through `IngestionService`. Nothing in this repository calls a paid API.
+**Not implemented yet:** HTTP upload/retrieval endpoints, LLM providers, Ragas evaluation, OpenTelemetry, authentication, and AWS deployment. Ingestion and search are currently invoked programmatically through `IngestionService` and `SearchService`. The local embedding model weights are downloaded on first real use; tests never download models and nothing in this repository calls a paid API.
 
 ## Architecture
 
@@ -103,13 +108,21 @@ make db-up
 
 This runs `docker compose up -d --wait db`. The container is reported healthy only after PostgreSQL accepts connections. On first boot, `infra/postgres/init/001-enable-vector.sql` enables the `vector` extension.
 
+Apply the packaged schema migrations:
+
+```bash
+make db-migrate
+```
+
+This creates the `documents` and `chunks` tables (including the `vector(384)` embedding column) and records applied versions in `schema_migrations`. The command is idempotent.
+
 ### 3. Run the test suite
 
 ```bash
 make test
 ```
 
-The integration test connects to the database started in the previous step and verifies that pgvector is enabled. If PostgreSQL is unreachable, that test is skipped with an explanation. To make database availability mandatory, run:
+The database integration tests connect to the service started in the previous step, verify that pgvector is enabled, and exercise persistence and search through the PostgreSQL repository after applying migrations. If PostgreSQL is unreachable, those tests are skipped with an explanation. To make database availability mandatory, run:
 
 ```bash
 make test-integration
@@ -173,6 +186,9 @@ Settings are read from environment variables and from `.env` (see `.env.example`
 | `POSTGRES_PORT`     | `5432`                | Database port                               |
 | `CHUNK_SIZE`        | `800`                 | Maximum characters per chunk (after normalisation) |
 | `CHUNK_OVERLAP`     | `120`                 | Maximum overlapping characters between chunks; must be smaller than `CHUNK_SIZE` |
+| `EMBEDDING_MODEL`   | `intfloat/multilingual-e5-small` | Local sentence-transformers model; downloaded on first use |
+| `EMBEDDING_DIMENSION` | `384`               | Must match the model output and the `chunks.embedding` column; changing it requires a migration |
+| `EMBEDDING_BATCH_SIZE` | `32`                | Number of texts embedded per model call |
 
 `Settings.database_url` builds the libpq-compatible connection string used by the application and integration tests. Real credentials must be supplied through the environment or a secret manager and must never be committed.
 
@@ -192,6 +208,7 @@ Settings are read from environment variables and from `.env` (see `.env.example`
 | `make db-up`         | Start PostgreSQL + pgvector and wait for health                     |
 | `make db-down`       | Stop the database while preserving its data volume                  |
 | `make db-reset`      | Stop the database and permanently delete its data volume            |
+| `make db-migrate`    | Apply pending packaged SQL migrations to the configured database    |
 
 The CI workflow in [.github/workflows/ci.yml](.github/workflows/ci.yml) has two independent jobs:
 
@@ -201,8 +218,8 @@ The CI workflow in [.github/workflows/ci.yml](.github/workflows/ci.yml) has two 
 ## Testing strategy
 
 - **Unit tests** are fast and never touch the network or a database.
-- **Integration tests** exercise real adapters: the Day 02 PDF/TXT ingestion pipeline with generated documents, and PostgreSQL + pgvector through Compose (which skips when the database is unavailable unless `REQUIRE_DATABASE=1`). They use the same `.env` configuration as the application.
-- **No paid calls**: tests must never depend on AWS Bedrock, Ollama, or any metered API. Future LLM and embedding providers will be tested through fakes at the port boundary.
+- **Integration tests** exercise real adapters: the PDF/TXT ingestion pipeline through the ingestion service, and PostgreSQL + pgvector persistence/search through Compose (skipped when the database is unavailable unless `REQUIRE_DATABASE=1`). They use the same `.env` configuration as the application.
+- **No paid calls or model downloads in tests**: tests use deterministic fake embedding providers. The local sentence-transformers model is only loaded in real application use, and future LLM/cloud providers are tested at their port boundaries with fakes.
 - **Coverage**: CI enforces at least 80% combined line and branch coverage (`--cov-fail-under=80`) with branch measurement enabled. The domain-rule target is tracked as the project grows.
 
 ## Engineering workflow
@@ -215,7 +232,7 @@ Sprint 001 — four weeks, with at least one verifiable GitHub deliverable every
 
 - [x] **Day 1 — Engineering Foundation:** repository, tooling, hexagonal skeleton, PostgreSQL + pgvector, CI.
 - [x] **Day 2 — Document Ingestion:** PDF/TXT loaders, normalisation, configurable chunking, metadata, content hashing, idempotent ingestion.
-- [ ] **Day 3 — Embeddings & Vector Storage:** embedding port, local provider, pgvector persistence, similarity search, metadata filters.
+- [x] **Day 3 — Embeddings & Vector Storage:** embedding port, local provider, pgvector persistence, similarity search, metadata filters.
 - [ ] **Day 4 — Retrieval API:** ingestion and retrieval endpoints, error handling, structured logs, HTTP integration tests.
 - [ ] **Day 5 — Quality & Delivery:** evaluation dataset, Recall@K and Precision@K, end-to-end tests, Docker image build in CI, `v0.1.0`.
 
