@@ -4,12 +4,18 @@ A production-oriented Retrieval-Augmented Generation (RAG) platform with modular
 
 The goal is not another chat demo. It is a knowledge-retrieval service built the way a real engineering team would build it: explicit contracts, reproducible environments, automated quality gates, and measurable retrieval quality.
 
-> **Current status — Sprint 001, Day 03 (Embeddings & Vector Storage).** The repository ships the engineering foundation, the ingestion core (PDF/TXT loaders, normalisation, configurable chunking, deterministic metadata, idempotent ingestion), local sentence-transformers embeddings, PostgreSQL + pgvector persistence with SQL migrations, and exact cosine similarity search with metadata filters. HTTP ingestion and retrieval endpoints arrive on Day 4 and are tracked in the [roadmap](#roadmap).
+> **Current status — Sprint 001, Day 04 (Retrieval API).** The repository ships the engineering foundation, the ingestion core (PDF/TXT loaders, normalisation, configurable chunking, deterministic metadata, idempotent ingestion), local sentence-transformers embeddings, PostgreSQL + pgvector persistence with SQL migrations, exact cosine similarity search with metadata filters, and the HTTP API for uploads and retrieval with standardised error responses and structured request logs.
 
 ## What works today
 
-- Hexagonal (Ports and Adapters) package layout with a composition root.
-- FastAPI application with `GET /health`, Swagger UI at `/docs`, and OpenAPI at `/openapi.json`.
+- Hexagonal (Ports and Adapters) package layout with a composition root (`ApplicationServices` + `build_local_services`).
+- FastAPI application with Swagger UI at `/docs` and OpenAPI at `/openapi.json`:
+  - `GET /health` liveness check.
+  - `POST /documents` multipart upload for PDF and TXT files (201 on first ingestion, 200 with `already_existed: true` for identical bytes).
+  - `POST /search` JSON similarity search with `query`, `limit`, and optional `filename`/`document_id` filters.
+  - Stable error envelope `{"error": {"code", "message", "request_id", "details"}}` with explicit mappings for validation, unsupported formats, parse/empty failures, oversized uploads, and embedding/storage outages.
+  - Per-request `X-Request-ID` correlation and single-line JSON logs for requests, ingestion, and retrieval.
+- Upload size guard through `MAX_UPLOAD_BYTES`, enforced before parsing or embedding.
 - Typed configuration via `pydantic-settings`; no secrets in source control.
 - PostgreSQL 17 with the `vector` extension enabled on first boot through Docker Compose.
 - Document ingestion core behind `DocumentLoader` and `DocumentRepository` ports:
@@ -28,7 +34,7 @@ The goal is not another chat demo. It is a knowledge-retrieval service built the
 - GitHub Actions pipeline: lint, formatting, typing, unit tests with coverage, and a PostgreSQL + pgvector integration job.
 - MIT license.
 
-**Not implemented yet:** HTTP upload/retrieval endpoints, LLM providers, Ragas evaluation, OpenTelemetry, authentication, and AWS deployment. Ingestion and search are currently invoked programmatically through `IngestionService` and `SearchService`. The local embedding model weights are downloaded on first real use; tests never download models and nothing in this repository calls a paid API.
+**Not implemented yet:** LLM providers, grounded answer generation, Ragas evaluation, OpenTelemetry, application Docker image build, authentication, and AWS deployment. The local embedding model weights are downloaded on first real use; tests never download models and nothing in this repository calls a paid API.
 
 ## Architecture
 
@@ -55,13 +61,14 @@ The diagram shows the target architecture; see [What works today](#what-works-to
 ```text
 .
 ├── src/rag_platform/
-│   ├── api/                  # FastAPI routes and Pydantic schemas (inbound adapter)
+│   ├── api/                  # FastAPI routes, schemas, error handlers, middleware, dependencies
 │   ├── application/          # Ingestion, retrieval, and query use cases
 │   ├── domain/               # Entities and provider contracts (ports)
 │   ├── infrastructure/       # Embeddings, database, document loaders, LLM adapters
+│   ├── bootstrap.py          # Local provider/repository composition
 │   ├── config.py             # Typed, environment-driven settings
-│   ├── logging_config.py     # Logging bootstrap
-│   └── main.py               # Composition root and FastAPI app
+│   ├── logging_config.py     # Structured JSON logging
+│   └── main.py               # FastAPI app factory and composition root
 ├── tests/
 │   ├── unit/                 # Fast, isolated tests
 │   └── integration/          # Tests against real infrastructure (Docker)
@@ -159,6 +166,78 @@ curl -s http://127.0.0.1:8000/health
 }
 ```
 
+Upload a document (with `make db-up` and `make db-migrate` completed; the first real upload downloads the embedding model and runs on CPU):
+
+```bash
+printf 'Retrieval augmented generation keeps answers grounded.\n' > /tmp/notes.txt
+curl -s -X POST http://127.0.0.1:8000/documents \
+  -F "file=@/tmp/notes.txt;type=text/plain"
+```
+
+```json
+{
+  "document": {
+    "id": "2e6b1f2e-8a3c-5c2e-9d65-6e1e2f6c9a11",
+    "filename": "notes.txt",
+    "format": "txt",
+    "content_hash": "6f1ed002ab5595859014ebf0951522d9b31f7d5e3a6d8f3e6f8b0c6a8b2c4d5e",
+    "chunk_count": 1
+  },
+  "already_existed": false
+}
+```
+
+The first upload returns `201`; uploading identical bytes again returns `200` with `already_existed: true` and the original document metadata. PDF uploads use the same endpoint.
+
+Search the ingested chunks:
+
+```bash
+curl -s http://127.0.0.1:8000/search \
+  -H 'Content-Type: application/json' \
+  -d '{"query": "grounded answers", "limit": 3, "filename": "notes.txt"}'
+```
+
+```json
+{
+  "query": "grounded answers",
+  "results": [
+    {
+      "chunk_id": "d4a2b1c0-2d8f-5c6e-8b7a-1f2e3d4c5b6a",
+      "document_id": "2e6b1f2e-8a3c-5c2e-9d65-6e1e2f6c9a11",
+      "chunk_index": 0,
+      "text": "Retrieval augmented generation keeps answers grounded.",
+      "page": null,
+      "filename": "notes.txt",
+      "content_hash": "6f1ed002ab5595859014ebf0951522d9b31f7d5e3a6d8f3e6f8b0c6a8b2c4d5e",
+      "score": 0.91
+    }
+  ]
+}
+```
+
+`filename` and `document_id` filters are optional. `document_id` must be a UUID, and `limit` must be between 1 and 50 (default 5).
+
+Every response includes an `X-Request-ID` header. Errors use a stable envelope, for example a whitespace-only query:
+
+```bash
+curl -s -i http://127.0.0.1:8000/search \
+  -H 'Content-Type: application/json' \
+  -d '{"query": "   "}'
+```
+
+```json
+{
+  "error": {
+    "code": "invalid_query",
+    "message": "Query must not be empty",
+    "request_id": "6f5d3f7a1b2c4d5e8f9a0b1c2d3e4f5a",
+    "details": null
+  }
+}
+```
+
+Request, ingestion, and retrieval operations emit single-line JSON logs with ISO-8601 UTC timestamps and the same `request_id`. Logs never contain raw document text, query text, or result text.
+
 ### 5. Stop the database
 
 ```bash
@@ -189,6 +268,7 @@ Settings are read from environment variables and from `.env` (see `.env.example`
 | `EMBEDDING_MODEL`   | `intfloat/multilingual-e5-small` | Local sentence-transformers model; downloaded on first use |
 | `EMBEDDING_DIMENSION` | `384`               | Must match the model output and the `chunks.embedding` column; changing it requires a migration |
 | `EMBEDDING_BATCH_SIZE` | `32`                | Number of texts embedded per model call |
+| `MAX_UPLOAD_BYTES`  | `10485760` (10 MiB)   | Maximum accepted upload size; uploads above it return 413 `payload_too_large` |
 
 `Settings.database_url` builds the libpq-compatible connection string used by the application and integration tests. Real credentials must be supplied through the environment or a secret manager and must never be committed.
 
@@ -217,9 +297,9 @@ The CI workflow in [.github/workflows/ci.yml](.github/workflows/ci.yml) has two 
 
 ## Testing strategy
 
-- **Unit tests** are fast and never touch the network or a database.
-- **Integration tests** exercise real adapters: the PDF/TXT ingestion pipeline through the ingestion service, and PostgreSQL + pgvector persistence/search through Compose (skipped when the database is unavailable unless `REQUIRE_DATABASE=1`). They use the same `.env` configuration as the application.
-- **No paid calls or model downloads in tests**: tests use deterministic fake embedding providers. The local sentence-transformers model is only loaded in real application use, and future LLM/cloud providers are tested at their port boundaries with fakes.
+- **Unit tests** are fast and never touch the network or a database. They cover domain rules, application services, HTTP routes through `TestClient` with injected in-memory services and fake embedders, error-envelope mappings, and structured logging/request correlation.
+- **Integration tests** exercise real adapters: the PDF/TXT ingestion pipeline through the ingestion service, the HTTP upload/search API with real PDF/TXT loaders and an in-memory vector store, structured retrieval behavior, and PostgreSQL + pgvector persistence/search through Compose (skipped when the database is unavailable unless `REQUIRE_DATABASE=1`). They use the same `.env` configuration as the application.
+- **No paid calls or model downloads in tests**: tests use deterministic embedding providers. The local sentence-transformers model is only loaded in real application use, and future LLM/cloud providers are tested at their port boundaries with fakes.
 - **Coverage**: CI enforces at least 80% combined line and branch coverage (`--cov-fail-under=80`) with branch measurement enabled. The domain-rule target is tracked as the project grows.
 
 ## Engineering workflow
@@ -233,7 +313,7 @@ Sprint 001 — four weeks, with at least one verifiable GitHub deliverable every
 - [x] **Day 1 — Engineering Foundation:** repository, tooling, hexagonal skeleton, PostgreSQL + pgvector, CI.
 - [x] **Day 2 — Document Ingestion:** PDF/TXT loaders, normalisation, configurable chunking, metadata, content hashing, idempotent ingestion.
 - [x] **Day 3 — Embeddings & Vector Storage:** embedding port, local provider, pgvector persistence, similarity search, metadata filters.
-- [ ] **Day 4 — Retrieval API:** ingestion and retrieval endpoints, error handling, structured logs, HTTP integration tests.
+- [x] **Day 4 — Retrieval API:** ingestion and retrieval endpoints, error handling, structured logs, HTTP integration tests.
 - [ ] **Day 5 — Quality & Delivery:** evaluation dataset, Recall@K and Precision@K, end-to-end tests, Docker image build in CI, `v0.1.0`.
 
 Later epics cover grounded generation with citations, hybrid search and reranking, Ragas evaluation, observability, and AWS deployment. AWS Bedrock remains an optional, opt-in adapter; local execution is the default path.

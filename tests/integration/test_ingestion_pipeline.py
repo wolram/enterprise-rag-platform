@@ -1,32 +1,15 @@
 """Integration tests for the ingestion pipeline with real loader adapters."""
 
 import hashlib
-from collections.abc import Sequence
 
 import pymupdf
 
 from rag_platform.application.ingestion.service import IngestionService
 from rag_platform.domain.entities.chunking import ChunkingConfig
 from rag_platform.domain.entities.documents import DocumentFormat
-from rag_platform.domain.entities.embeddings import Embedding
 from rag_platform.infrastructure.database.in_memory import InMemoryDocumentRepository
 from rag_platform.infrastructure.document_loaders import PdfDocumentLoader, TxtDocumentLoader
-
-
-class DeterministicEmbeddingProvider:
-    """Small deterministic embedder so integration tests never load a model."""
-
-    dimension = 3
-
-    def embed_documents(self, texts: Sequence[str]) -> list[Embedding]:
-        return [self._embed(text) for text in texts]
-
-    def embed_query(self, text: str) -> Embedding:
-        return self._embed(text)
-
-    def _embed(self, text: str) -> Embedding:
-        digest = hashlib.sha256(text.encode()).digest()
-        return tuple(1.0 + digest[index] / 255.0 for index in range(self.dimension))
+from tests.support import DeterministicEmbeddingProvider
 
 
 def _service() -> tuple[IngestionService, InMemoryDocumentRepository]:

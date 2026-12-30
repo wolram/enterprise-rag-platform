@@ -12,6 +12,7 @@ Architecture Decision Records (ADRs) capture decisions that are expensive to rev
 | [0004](0004-postgresql-pgvector-as-initial-store.md) | PostgreSQL with pgvector as the initial store | Accepted | 2026-12-29 |
 | [0005](0005-content-addressed-documents-and-deterministic-ingestion.md) | Content-addressed documents and deterministic ingestion | Accepted | 2026-12-29 |
 | [0006](0006-local-embeddings-and-exact-cosine-search.md) | Local sentence-transformers embeddings and exact cosine search | Accepted | 2026-12-30 |
+| [0007](0007-http-retrieval-api-error-envelope-and-structured-logs.md) | HTTP retrieval API, error envelope, and structured logging | Accepted | 2026-12-30 |
 
 ## Template
 

@@ -18,6 +18,7 @@ from rag_platform.domain.entities.embeddings import (
     validate_embedding,
 )
 from rag_platform.domain.entities.search import SearchFilters, SearchResult
+from rag_platform.domain.exceptions import StorageError
 
 DEFAULT_EMBEDDING_DIMENSION = 384
 
@@ -110,29 +111,35 @@ class PostgresDocumentRepository:
             for chunk in document.chunks
         ]
 
-        with self._connect(self._dsn) as connection:
-            inserted = connection.execute(
-                _INSERT_DOCUMENT_SQL,
-                (
-                    document.id,
-                    document.filename,
-                    document.format.value,
-                    document.content_hash,
-                ),
-            ).fetchone()
-            if inserted is None:
-                return False
-            with connection.cursor() as cursor:
-                cursor.executemany(_INSERT_CHUNK_SQL, rows)
+        try:
+            with self._connect(self._dsn) as connection:
+                inserted = connection.execute(
+                    _INSERT_DOCUMENT_SQL,
+                    (
+                        document.id,
+                        document.filename,
+                        document.format.value,
+                        document.content_hash,
+                    ),
+                ).fetchone()
+                if inserted is None:
+                    return False
+                with connection.cursor() as cursor:
+                    cursor.executemany(_INSERT_CHUNK_SQL, rows)
+        except psycopg.Error as exc:
+            raise StorageError("Could not persist document") from exc
         return True
 
     def find_by_content_hash(self, content_hash: str) -> IngestedDocument | None:
         """Return the stored document and ordered chunks for a content hash."""
-        with self._connect(self._dsn) as connection:
-            row = connection.execute(_FIND_DOCUMENT_SQL, (content_hash,)).fetchone()
-            if row is None:
-                return None
-            chunk_rows = connection.execute(_FIND_CHUNKS_SQL, (row[0],)).fetchall()
+        try:
+            with self._connect(self._dsn) as connection:
+                row = connection.execute(_FIND_DOCUMENT_SQL, (content_hash,)).fetchone()
+                if row is None:
+                    return None
+                chunk_rows = connection.execute(_FIND_CHUNKS_SQL, (row[0],)).fetchall()
+        except psycopg.Error as exc:
+            raise StorageError("Could not load stored document") from exc
         return IngestedDocument(
             id=str(row[0]),
             filename=str(row[1]),
@@ -171,8 +178,11 @@ class PostgresDocumentRepository:
         )
         params.append(limit)
 
-        with self._connect(self._dsn) as connection:
-            rows = connection.execute(sql, params).fetchall()
+        try:
+            with self._connect(self._dsn) as connection:
+                rows = connection.execute(sql, params).fetchall()
+        except psycopg.Error as exc:
+            raise StorageError("Could not search stored chunks") from exc
         return [SearchResult(chunk=_row_to_chunk(row), score=float(row[7])) for row in rows]
 
 

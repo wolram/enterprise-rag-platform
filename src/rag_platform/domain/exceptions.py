@@ -35,3 +35,7 @@ class SearchError(DomainError):
 
 class InvalidQueryError(SearchError):
     """Raised when a retrieval query or its parameters are invalid."""
+
+
+class StorageError(DomainError):
+    """Raised when a persistence or retrieval backend operation fails."""
