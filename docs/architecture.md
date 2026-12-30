@@ -1,6 +1,6 @@
 # Architecture
 
-> **Status:** Sprint 001, Day 01. This document describes both the implemented foundation and the target architecture. Sections that are not yet built are explicitly marked as planned.
+> **Status:** Sprint 001, Day 02. This document describes both the implemented slices and the target architecture. Sections that are not yet built are explicitly marked as planned.
 
 ## 1. Purpose
 
@@ -76,7 +76,7 @@ api  ──────────────►  application  ─────
 - `api` translates HTTP requests into application calls and exposes Pydantic schemas. It does not contain retrieval or ingestion logic.
 - `main.py` is the composition root: it reads settings, configures logging, builds adapters, wires services, and mounts routes.
 
-## 3. Implemented slice (Day 01)
+## 3. Implemented slices (Days 01–02)
 
 ```mermaid
 flowchart LR
@@ -84,8 +84,15 @@ flowchart LR
     api --> health["Health route"]
     health --> schemas["HealthResponse<br/>(Pydantic)"]
     config["Settings<br/>(env + .env)"] --> api
-    api -. "state.settings" .-> health
+
+    uploader["Caller / future HTTP route"] --> service["IngestionService<br/>(application)"]
+    service --> loaders["DocumentLoader adapters<br/>PyMuPDF · TXT"]
+    service --> normalizer["normalize_text"]
+    service --> chunker["split_text<br/>(ChunkingConfig)"]
+    service --> repository["DocumentRepository<br/>in-memory adapter (Day 02)"]
+
     tests["pytest<br/>unit + integration"] -. verifies .-> api
+    tests -. verifies .-> service
     ci["GitHub Actions"] --> tests
     ci --> compose["Docker Compose"]
     compose --> pg[("PostgreSQL 17<br/>pgvector")]
@@ -97,11 +104,13 @@ Implemented packages:
 | Path | Responsibility today |
 | --- | --- |
 | `src/rag_platform/main.py` | Application factory, logging setup, router registration. |
-| `src/rag_platform/config.py` | Typed settings, validation, and libpq-compatible database URL. |
-| `src/rag_platform/api/` | `GET /health`, OpenAPI metadata, response schema. |
-| `src/rag_platform/application/` | Package boundaries for ingestion and retrieval use cases. |
-| `src/rag_platform/domain/` | Package boundaries for entities and ports. |
-| `src/rag_platform/infrastructure/` | Package boundaries for provider, database, and loader adapters. |
+| `src/rag_platform/config.py` | Typed settings, validation, chunking configuration, and libpq-compatible database URL. |
+| `src/rag_platform/api/` | `GET /health`, OpenAPI metadata, response schema. HTTP ingestion/retrieval routes are planned for Day 04. |
+| `src/rag_platform/application/ingestion/` | `IngestionService`, text normalisation, and configurable overlapping chunking. |
+| `src/rag_platform/domain/` | Framework-free document entities, chunking rules, ingestion errors, and `DocumentLoader` / `DocumentRepository` ports. |
+| `src/rag_platform/infrastructure/document_loaders/` | PyMuPDF PDF loader and encoding-aware plain-text loader. |
+| `src/rag_platform/infrastructure/database/` | In-memory `DocumentRepository` adapter for tests and pre-database local use. PostgreSQL adapter is planned for Day 03. |
+| `src/rag_platform/infrastructure/embeddings/`, `llm/` | Package boundaries for provider adapters (planned). |
 | `infra/postgres/init/` | First-boot SQL enabling the `vector` extension. |
 
 ## 4. Planned components
@@ -130,16 +139,18 @@ class EmbeddingProvider(Protocol):
     def embed_query(self, text: str) -> list[float]: ...
 ```
 
-### 4.2 Ingestion pipeline (planned, Days 02–03)
+### 4.2 Ingestion pipeline (steps 1–6 implemented on Day 02; steps 7–8 planned for Day 03)
 
-1. Accept an uploaded PDF or TXT file and validate type and size.
+1. Accept a PDF or TXT file and validate type and size. The application service accepts `(filename, content)` today; the HTTP upload route is planned for Day 04.
 2. Compute a SHA-256 content hash. If the document already exists, return the existing record (idempotent ingestion).
 3. Extract text and page-level metadata through a `DocumentLoader`.
-4. Normalise text (whitespace, control characters, Unicode form).
-5. Split text into overlapping chunks using configurable size and overlap.
-6. Attach metadata to every chunk: document ID, filename, page, chunk index, content hash, and source.
-7. Embed chunks in batches through `EmbeddingProvider`.
-8. Persist document, chunks, and vectors in one transaction. Reprocessing the same content must not duplicate chunks.
+4. Normalise text (NFKC, line endings, whitespace, control and invisible characters).
+5. Split text into overlapping chunks using configurable character size and overlap.
+6. Attach metadata to every chunk: document ID, filename, page, chunk index, content hash, and deterministic chunk ID.
+7. Embed chunks in batches through `EmbeddingProvider` (planned Day 03).
+8. Persist document, chunks, and vectors in one transaction (planned Day 03). Reprocessing the same content must not duplicate chunks.
+
+See [ADR-0005](decisions/0005-content-addressed-documents-and-deterministic-ingestion.md) for the identity, deterministic ID, and page-scoped chunking decisions.
 
 ### 4.3 Retrieval and (later) grounded answering
 
@@ -158,11 +169,11 @@ Planned tables (Day 03):
 - `documents` — identity, filename, media type, SHA-256 hash (unique), status, timestamps.
 - `chunks` — document reference, page, chunk index, text, token/character counts, metadata, embedding vector.
 
-Schema migrations will be introduced with the first persistent model; no database schema exists yet.
+Schema migrations will be introduced with the first persistent model; no database schema exists yet. Day 02 persists ingested documents and chunks in an in-memory repository adapter only.
 
 ## 6. Cross-cutting concerns
 
-- **Configuration:** `pydantic-settings` reads environment variables and `.env`; defaults are local-only. `.env` is ignored by Git; `.env.example` documents required values.
+- **Configuration:** `pydantic-settings` reads environment variables and `.env`; defaults are local-only. Chunking is configured with `CHUNK_SIZE` and `CHUNK_OVERLAP`, validated so overlap is smaller than size. `.env` is ignored by Git; `.env.example` documents required values.
 - **Secrets:** never committed. AWS credentials, when supported, come from the standard AWS credential chain and are never stored in code or settings files.
 - **Logging:** standard logging configured from `LOG_LEVEL` today; structured request-scoped logging is planned for Day 04, with OpenTelemetry tracing in a later epic.
 - **Error handling:** standardised API error envelopes are planned for Day 04. Domain errors will map to stable HTTP responses at the adapter boundary.
@@ -179,3 +190,4 @@ The first release runs locally: Python process via `uv` plus PostgreSQL in Docke
 - [ADR-0002: Local-first providers with optional AWS Bedrock](decisions/0002-local-first-with-optional-aws-bedrock.md)
 - [ADR-0003: Python 3.12 with uv, Ruff, mypy, and pytest](decisions/0003-python-uv-and-quality-gates.md)
 - [ADR-0004: PostgreSQL with pgvector as the initial store](decisions/0004-postgresql-pgvector-as-initial-store.md)
+- [ADR-0005: Content-addressed documents and deterministic ingestion](decisions/0005-content-addressed-documents-and-deterministic-ingestion.md)

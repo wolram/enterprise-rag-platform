@@ -11,6 +11,8 @@ _SETTINGS_ENV_VARS = (
     "POSTGRES_DB",
     "POSTGRES_HOST",
     "POSTGRES_PORT",
+    "CHUNK_SIZE",
+    "CHUNK_OVERLAP",
 )
 
 

@@ -10,6 +10,7 @@ Architecture Decision Records (ADRs) capture decisions that are expensive to rev
 | [0002](0002-local-first-with-optional-aws-bedrock.md) | Local-first providers with optional AWS Bedrock | Accepted | 2026-12-29 |
 | [0003](0003-python-uv-and-quality-gates.md) | Python 3.12 with uv, Ruff, mypy, and pytest | Accepted | 2026-12-29 |
 | [0004](0004-postgresql-pgvector-as-initial-store.md) | PostgreSQL with pgvector as the initial store | Accepted | 2026-12-29 |
+| [0005](0005-content-addressed-documents-and-deterministic-ingestion.md) | Content-addressed documents and deterministic ingestion | Accepted | 2026-12-29 |
 
 ## Template
 

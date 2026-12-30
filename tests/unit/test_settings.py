@@ -12,6 +12,8 @@ def test_defaults_target_local_development() -> None:
     assert settings.app_name == "Enterprise RAG Platform"
     assert settings.app_env == "local"
     assert settings.log_level == "INFO"
+    assert settings.chunk_size == 800
+    assert settings.chunk_overlap == 120
     assert settings.database_url == "postgresql://rag:rag_local_only@localhost:5432/rag"
 
 
@@ -57,6 +59,33 @@ def test_database_url_preserves_bracketed_ipv6_literals(
     settings = Settings(_env_file=None)
 
     assert settings.database_url == "postgresql://rag:rag_local_only@[::1]:5432/rag"
+
+
+def test_chunking_settings_can_be_overridden(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CHUNK_SIZE", "1200")
+    monkeypatch.setenv("CHUNK_OVERLAP", "200")
+
+    settings = Settings(_env_file=None)
+
+    assert settings.chunk_size == 1200
+    assert settings.chunk_overlap == 200
+
+
+def test_chunk_overlap_must_be_smaller_than_chunk_size(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("CHUNK_SIZE", "200")
+    monkeypatch.setenv("CHUNK_OVERLAP", "200")
+
+    with pytest.raises(ValidationError, match="chunk_overlap must be smaller"):
+        Settings(_env_file=None)
+
+
+def test_negative_chunk_overlap_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CHUNK_OVERLAP", "-1")
+
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)
 
 
 def test_invalid_log_level_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:

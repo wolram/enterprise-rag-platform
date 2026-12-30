@@ -1,10 +1,10 @@
 """Application configuration loaded from environment variables."""
 
 from functools import lru_cache
-from typing import Literal
+from typing import Literal, Self
 from urllib.parse import quote
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
@@ -30,6 +30,15 @@ class Settings(BaseSettings):
     postgres_db: str = "rag"
     postgres_host: str = "localhost"
     postgres_port: int = Field(default=5432, ge=1, le=65535)
+
+    chunk_size: int = Field(default=800, ge=1, le=100_000)
+    chunk_overlap: int = Field(default=120, ge=0)
+
+    @model_validator(mode="after")
+    def _validate_chunking(self) -> Self:
+        if self.chunk_overlap >= self.chunk_size:
+            raise ValueError("chunk_overlap must be smaller than chunk_size")
+        return self
 
     @property
     def database_url(self) -> str:
