@@ -4,7 +4,7 @@ A production-oriented Retrieval-Augmented Generation (RAG) platform with modular
 
 The goal is not another chat demo. It is a knowledge-retrieval service built the way a real engineering team would build it: explicit contracts, reproducible environments, automated quality gates, and measurable retrieval quality.
 
-> **Current status — Sprint 001, Day 01 (Engineering Foundation).** The repository ships the application skeleton, a liveness endpoint with OpenAPI docs, PostgreSQL + pgvector via Docker Compose, quality tooling, and CI. Ingestion, embeddings, vector search, and answer generation arrive on Days 2–5 and are tracked in the [roadmap](#roadmap).
+> **Current status — Sprint 001, Day 02 (Document Ingestion).** The repository ships the engineering foundation plus the ingestion core: PDF/TXT loaders, text normalisation, configurable overlapping chunking, deterministic metadata and content hashing, and idempotent ingestion behind domain ports. Embeddings, PostgreSQL persistence, vector search, and HTTP ingestion endpoints arrive on Days 3–4 and are tracked in the [roadmap](#roadmap).
 
 ## What works today
 
@@ -12,12 +12,18 @@ The goal is not another chat demo. It is a knowledge-retrieval service built the
 - FastAPI application with `GET /health`, Swagger UI at `/docs`, and OpenAPI at `/openapi.json`.
 - Typed configuration via `pydantic-settings`; no secrets in source control.
 - PostgreSQL 17 with the `vector` extension enabled on first boot through Docker Compose.
+- Document ingestion core behind `DocumentLoader` and `DocumentRepository` ports:
+  - PDF loader backed by PyMuPDF with one-based page metadata and explicit failures for malformed, empty, and password-protected files.
+  - Plain-text loader with UTF-8, BOM-marked UTF-16/UTF-32, and CP1252/Latin-1 decoding.
+  - Deterministic text normalisation (NFKC, line endings, whitespace, control and invisible characters).
+  - Configurable overlapping chunking (`CHUNK_SIZE`, `CHUNK_OVERLAP`) that respects word boundaries.
+  - SHA-256 content hashing, deterministic UUIDv5 document/chunk IDs, and idempotent re-ingestion (in-memory repository adapter until Day 03).
 - Reproducible dependency management with `uv` and a committed lockfile.
 - Ruff (lint + format), mypy in strict mode, and pytest with coverage thresholds.
 - GitHub Actions pipeline: lint, formatting, typing, unit tests with coverage, and a PostgreSQL + pgvector integration job.
 - MIT license.
 
-**Not implemented yet:** document loaders, chunking, embeddings, vector search, retrieval endpoints, LLM providers, Ragas evaluation, OpenTelemetry, authentication, and AWS deployment. Nothing in this repository calls a paid API.
+**Not implemented yet:** HTTP upload/retrieval endpoints, PostgreSQL persistence and schema migrations, embeddings, vector search, LLM providers, Ragas evaluation, OpenTelemetry, authentication, and AWS deployment. The ingestion pipeline is currently invoked programmatically through `IngestionService`. Nothing in this repository calls a paid API.
 
 ## Architecture
 
@@ -165,6 +171,8 @@ Settings are read from environment variables and from `.env` (see `.env.example`
 | `POSTGRES_DB`       | `rag`                 | Database name                               |
 | `POSTGRES_HOST`     | `localhost`           | Database host                               |
 | `POSTGRES_PORT`     | `5432`                | Database port                               |
+| `CHUNK_SIZE`        | `800`                 | Maximum characters per chunk (after normalisation) |
+| `CHUNK_OVERLAP`     | `120`                 | Maximum overlapping characters between chunks; must be smaller than `CHUNK_SIZE` |
 
 `Settings.database_url` builds the libpq-compatible connection string used by the application and integration tests. Real credentials must be supplied through the environment or a secret manager and must never be committed.
 
@@ -193,7 +201,7 @@ The CI workflow in [.github/workflows/ci.yml](.github/workflows/ci.yml) has two 
 ## Testing strategy
 
 - **Unit tests** are fast and never touch the network or a database.
-- **Integration tests** exercise real adapters (starting with PostgreSQL + pgvector). They use the same `.env` configuration as the application and run against the Compose service.
+- **Integration tests** exercise real adapters: the Day 02 PDF/TXT ingestion pipeline with generated documents, and PostgreSQL + pgvector through Compose (which skips when the database is unavailable unless `REQUIRE_DATABASE=1`). They use the same `.env` configuration as the application.
 - **No paid calls**: tests must never depend on AWS Bedrock, Ollama, or any metered API. Future LLM and embedding providers will be tested through fakes at the port boundary.
 - **Coverage**: CI enforces at least 80% combined line and branch coverage (`--cov-fail-under=80`) with branch measurement enabled. The domain-rule target is tracked as the project grows.
 
@@ -206,7 +214,7 @@ Development follows Conventional Commits, short-lived branches, and pull request
 Sprint 001 — four weeks, with at least one verifiable GitHub deliverable every week.
 
 - [x] **Day 1 — Engineering Foundation:** repository, tooling, hexagonal skeleton, PostgreSQL + pgvector, CI.
-- [ ] **Day 2 — Document Ingestion:** PDF/TXT loaders, normalisation, configurable chunking, metadata, content hashing, idempotent ingestion.
+- [x] **Day 2 — Document Ingestion:** PDF/TXT loaders, normalisation, configurable chunking, metadata, content hashing, idempotent ingestion.
 - [ ] **Day 3 — Embeddings & Vector Storage:** embedding port, local provider, pgvector persistence, similarity search, metadata filters.
 - [ ] **Day 4 — Retrieval API:** ingestion and retrieval endpoints, error handling, structured logs, HTTP integration tests.
 - [ ] **Day 5 — Quality & Delivery:** evaluation dataset, Recall@K and Precision@K, end-to-end tests, Docker image build in CI, `v0.1.0`.
