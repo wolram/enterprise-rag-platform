@@ -23,3 +23,15 @@ class DocumentParseError(IngestionError):
 
 class EmptyDocumentError(IngestionError):
     """Raised when a document contains no extractable text."""
+
+
+class EmbeddingError(DomainError):
+    """Raised when text cannot be converted into a valid embedding vector."""
+
+
+class SearchError(DomainError):
+    """Base class for retrieval query failures."""
+
+
+class InvalidQueryError(SearchError):
+    """Raised when a retrieval query or its parameters are invalid."""

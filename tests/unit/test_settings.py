@@ -14,6 +14,9 @@ def test_defaults_target_local_development() -> None:
     assert settings.log_level == "INFO"
     assert settings.chunk_size == 800
     assert settings.chunk_overlap == 120
+    assert settings.embedding_model == "intfloat/multilingual-e5-small"
+    assert settings.embedding_dimension == 384
+    assert settings.embedding_batch_size == 32
     assert settings.database_url == "postgresql://rag:rag_local_only@localhost:5432/rag"
 
 
@@ -83,6 +86,37 @@ def test_chunk_overlap_must_be_smaller_than_chunk_size(
 
 def test_negative_chunk_overlap_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("CHUNK_OVERLAP", "-1")
+
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)
+
+
+def test_embedding_settings_can_be_overridden(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("EMBEDDING_MODEL", "custom/model")
+    monkeypatch.setenv("EMBEDDING_DIMENSION", "768")
+    monkeypatch.setenv("EMBEDDING_BATCH_SIZE", "16")
+
+    settings = Settings(_env_file=None)
+
+    assert settings.embedding_model == "custom/model"
+    assert settings.embedding_dimension == 768
+    assert settings.embedding_batch_size == 16
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("EMBEDDING_MODEL", ""),
+        ("EMBEDDING_DIMENSION", "0"),
+        ("EMBEDDING_BATCH_SIZE", "0"),
+    ],
+)
+def test_invalid_embedding_settings_are_rejected(
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    value: str,
+) -> None:
+    monkeypatch.setenv(name, value)
 
     with pytest.raises(ValidationError):
         Settings(_env_file=None)

@@ -14,13 +14,17 @@ from rag_platform.domain.entities.documents import (
     IngestedDocument,
     LoadedPage,
 )
+from rag_platform.domain.entities.embeddings import validate_document_embeddings
 from rag_platform.domain.exceptions import (
+    EmbeddingError,
     EmptyDocumentError,
+    IngestionError,
     InvalidDocumentError,
     UnsupportedDocumentFormatError,
 )
 from rag_platform.domain.interfaces.document_loader import DocumentLoader
 from rag_platform.domain.interfaces.document_repository import DocumentRepository
+from rag_platform.domain.interfaces.embedding_provider import EmbeddingProvider
 
 _ID_NAMESPACE = uuid.uuid5(
     uuid.NAMESPACE_URL,
@@ -45,11 +49,13 @@ class IngestionService:
         loaders: Mapping[DocumentFormat, DocumentLoader],
         repository: DocumentRepository,
         chunking: ChunkingConfig,
+        embedding_provider: EmbeddingProvider,
         id_namespace: uuid.UUID = _ID_NAMESPACE,
     ) -> None:
         self._loaders = dict(loaders)
         self._repository = repository
         self._chunking = chunking
+        self._embedding_provider = embedding_provider
         self._id_namespace = id_namespace
 
     def ingest(self, *, filename: str, content: bytes) -> IngestionResult:
@@ -92,7 +98,35 @@ class IngestionService:
             content_hash=content_hash,
             chunks=tuple(chunks),
         )
-        self._repository.save(document)
+        raw_embeddings = self._embedding_provider.embed_documents(
+            [chunk.text for chunk in document.chunks]
+        )
+        if len(raw_embeddings) != len(document.chunks):
+            raise EmbeddingError(
+                f"Embedding provider returned {len(raw_embeddings)} embeddings "
+                f"for {len(document.chunks)} chunks"
+            )
+        embeddings = validate_document_embeddings(
+            document,
+            {
+                chunk.id: embedding
+                for chunk, embedding in zip(
+                    document.chunks,
+                    raw_embeddings,
+                    strict=True,
+                )
+            },
+            expected_dimension=self._embedding_provider.dimension,
+        )
+
+        inserted = self._repository.save(document, embeddings)
+        if not inserted:
+            existing = self._repository.find_by_content_hash(content_hash)
+            if existing is not None:
+                return IngestionResult(document=existing, already_existed=True)
+            raise IngestionError(
+                "Repository reported duplicate content but no stored document was found"
+            )
         return IngestionResult(document=document, already_existed=False)
 
 
