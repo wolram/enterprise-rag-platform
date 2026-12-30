@@ -38,6 +38,8 @@ class Settings(BaseSettings):
     embedding_dimension: int = Field(default=384, ge=1, le=16_000)
     embedding_batch_size: int = Field(default=32, ge=1, le=1024)
 
+    max_upload_bytes: int = Field(default=10 * 1024 * 1024, ge=1, le=100 * 1024 * 1024)
+
     @model_validator(mode="after")
     def _validate_chunking(self) -> Self:
         if self.chunk_overlap >= self.chunk_size:

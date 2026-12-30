@@ -17,6 +17,7 @@ def test_defaults_target_local_development() -> None:
     assert settings.embedding_model == "intfloat/multilingual-e5-small"
     assert settings.embedding_dimension == 384
     assert settings.embedding_batch_size == 32
+    assert settings.max_upload_bytes == 10 * 1024 * 1024
     assert settings.database_url == "postgresql://rag:rag_local_only@localhost:5432/rag"
 
 
@@ -95,12 +96,14 @@ def test_embedding_settings_can_be_overridden(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setenv("EMBEDDING_MODEL", "custom/model")
     monkeypatch.setenv("EMBEDDING_DIMENSION", "768")
     monkeypatch.setenv("EMBEDDING_BATCH_SIZE", "16")
+    monkeypatch.setenv("MAX_UPLOAD_BYTES", "2048")
 
     settings = Settings(_env_file=None)
 
     assert settings.embedding_model == "custom/model"
     assert settings.embedding_dimension == 768
     assert settings.embedding_batch_size == 16
+    assert settings.max_upload_bytes == 2048
 
 
 @pytest.mark.parametrize(
@@ -109,6 +112,8 @@ def test_embedding_settings_can_be_overridden(monkeypatch: pytest.MonkeyPatch) -
         ("EMBEDDING_MODEL", ""),
         ("EMBEDDING_DIMENSION", "0"),
         ("EMBEDDING_BATCH_SIZE", "0"),
+        ("MAX_UPLOAD_BYTES", "0"),
+        ("MAX_UPLOAD_BYTES", "104857601"),
     ],
 )
 def test_invalid_embedding_settings_are_rejected(

@@ -1,6 +1,6 @@
 # Architecture
 
-> **Status:** Sprint 001, Day 03. This document describes both the implemented slices and the target architecture. Sections that are not yet built are explicitly marked as planned.
+> **Status:** Sprint 001, Day 04. This document describes both the implemented slices and the target architecture. Sections that are not yet built are explicitly marked as planned.
 
 ## 1. Purpose
 
@@ -76,23 +76,25 @@ api  ──────────────►  application  ─────
 - `api` translates HTTP requests into application calls and exposes Pydantic schemas. It does not contain retrieval or ingestion logic.
 - `main.py` is the composition root: it reads settings, configures logging, builds adapters, wires services, and mounts routes.
 
-## 3. Implemented slices (Days 01–03)
+## 3. Implemented slices (Days 01–04)
 
 ```mermaid
 flowchart LR
-    client[Client] -->|"GET /health"| api["FastAPI app<br/>rag_platform.main"]
-    api --> health["Health route"]
-    health --> schemas["HealthResponse<br/>(Pydantic)"]
-    config["Settings<br/>(env + .env)"] --> api
-
-    caller["Caller / future HTTP routes"] --> ingestion["IngestionService<br/>(application)"]
+    client[Client] -->|"GET /health · POST /documents · POST /search"| api["FastAPI app<br/>rag_platform.main"]
+    api --> middleware["Request-ID + JSON access logging"]
+    api --> errors["Exception handlers<br/>stable error envelope"]
+    api --> routes["Health · Documents · Search routes"]
+    config["Settings<br/>(env + .env, MAX_UPLOAD_BYTES)"] --> api
+    config --> bootstrap["build_local_services"]
+    bootstrap --> embed["EmbeddingProvider<br/>sentence-transformers (local, lazy)"]
+    bootstrap --> repository["DocumentRepository + VectorStore<br/>PostgreSQL + pgvector · in-memory"]
+    routes --> ingestion["IngestionService<br/>(application)"]
+    routes --> search["SearchService<br/>(application)"]
     ingestion --> loaders["DocumentLoader adapters<br/>PyMuPDF · TXT"]
     ingestion --> normalizer["normalize_text"]
     ingestion --> chunker["split_text<br/>(ChunkingConfig)"]
-    ingestion --> embed["EmbeddingProvider<br/>sentence-transformers (local, lazy)"]
-    ingestion --> repository["DocumentRepository + VectorStore<br/>PostgreSQL + pgvector · in-memory"]
-
-    caller --> search["SearchService<br/>(application)"]
+    ingestion --> embed
+    ingestion --> repository
     search --> embed
     search --> repository
 
@@ -112,16 +114,19 @@ Implemented packages:
 
 | Path | Responsibility today |
 | --- | --- |
-| `src/rag_platform/main.py` | Application factory, logging setup, router registration. |
-| `src/rag_platform/config.py` | Typed settings, validation, chunking + embedding configuration, and libpq-compatible database URL. |
-| `src/rag_platform/api/` | `GET /health`, OpenAPI metadata, response schema. HTTP ingestion/retrieval routes are planned for Day 04. |
+| `src/rag_platform/main.py` | FastAPI application factory: configures logging, resolves settings and services, installs exception handlers and request middleware, and mounts routers. |
+| `src/rag_platform/bootstrap.py` | Local composition root wiring lazy sentence-transformers embeddings, PostgreSQL + pgvector, PDF/TXT loaders, `IngestionService`, and `SearchService` without network or database access at construction time. |
+| `src/rag_platform/config.py` | Typed settings, validation, chunking + embedding + upload-size configuration, and libpq-compatible database URL. |
+| `src/rag_platform/api/` | `GET /health`, `POST /documents`, `POST /search`, Pydantic request/response schemas, dependency providers, stable error envelope handlers, request-ID/access-log middleware, and OpenAPI error metadata. |
 | `src/rag_platform/application/ingestion/` | `IngestionService` (load, normalise, chunk, embed, persist), text normalisation, and configurable overlapping chunking. |
 | `src/rag_platform/application/retrieval/` | `SearchService` embedding queries and delegating exact similarity search through ports. |
-| `src/rag_platform/domain/` | Framework-free document, embedding, and search entities; chunking rules; domain errors; `DocumentLoader`, `EmbeddingProvider`, `DocumentRepository`, and `VectorStore` ports. |
+| `src/rag_platform/application/services.py` | `ApplicationServices` container grouping the ingestion and search use cases. |
+| `src/rag_platform/domain/` | Framework-free document, embedding, and search entities; chunking rules; domain errors including `StorageError`; `DocumentLoader`, `EmbeddingProvider`, `DocumentRepository`, and `VectorStore` ports. |
 | `src/rag_platform/infrastructure/document_loaders/` | PyMuPDF PDF loader and encoding-aware plain-text loader. |
 | `src/rag_platform/infrastructure/embeddings/` | Lazy local sentence-transformers provider with E5 prefixes, batching, and vector validation. AWS Bedrock adapter is planned. |
-| `src/rag_platform/infrastructure/database/` | PostgreSQL + pgvector repository, packaged SQL migrations and migration runner, plus an in-memory repository/vector store for tests. |
+| `src/rag_platform/infrastructure/database/` | PostgreSQL + pgvector repository (wrapping driver failures in `StorageError`), packaged SQL migrations and migration runner, plus an in-memory repository/vector store for tests. |
 | `src/rag_platform/infrastructure/llm/` | Package boundary for LLM provider adapters (planned). |
+| `src/rag_platform/logging_config.py` | `JsonFormatter` and logging configuration redirecting root and Uvicorn loggers to one-line JSON. |
 | `infra/postgres/init/` | First-boot SQL enabling the `vector` extension. |
 
 ## 4. Components and contracts
@@ -156,9 +161,9 @@ class EmbeddingProvider(Protocol):
     def embed_query(self, text: str) -> Embedding: ...
 ```
 
-### 4.2 Ingestion pipeline (steps 1–8 implemented; HTTP upload on Day 04)
+### 4.2 Ingestion pipeline (steps 1–8 implemented)
 
-1. Accept a PDF or TXT file and validate type and size. The application service accepts `(filename, content)` today; the HTTP upload route is planned for Day 04.
+1. `POST /documents` accepts a multipart PDF or TXT upload, reads at most `MAX_UPLOAD_BYTES + 1` bytes, rejects oversized files with `413 payload_too_large`, and delegates filename/extension validation, parsing, and ingestion to `IngestionService`.
 2. Compute a SHA-256 content hash. If the document already exists, return the existing record (idempotent ingestion).
 3. Extract text and page-level metadata through a `DocumentLoader`.
 4. Normalise text (NFKC, line endings, whitespace, control and invisible characters).
@@ -174,8 +179,18 @@ See [ADR-0005](decisions/0005-content-addressed-documents-and-deterministic-inge
 1. Embed the user query with the same provider used at ingestion time (implemented in `SearchService`).
 2. Run vector similarity search with optional metadata filters (implemented for exact cosine search with `filename` and `document_id` filters).
 3. (Later) combine with PostgreSQL full-text search and rerank candidates.
-4. Return chunks with scores and source references (implemented at the application boundary as `SearchResult`; HTTP serialization is planned for Day 04).
+4. Return chunks with scores and source references (`SearchResult` at the application boundary, serialized by `POST /search` with `chunk_id`, `document_id`, `chunk_index`, `text`, `page`, `filename`, `content_hash`, and `score`).
 5. (Later) build a grounded prompt from the top-ranked chunks, call the LLM provider, and return an answer with citations. If evidence is insufficient, the system should say so rather than invent an answer.
+
+### 4.4 HTTP API contract (Day 04)
+
+| Endpoint | Request | Responses |
+| --- | --- | --- |
+| `GET /health` | — | `200` liveness payload. |
+| `POST /documents` | multipart `file` (PDF or TXT) | `201` new document metadata + `already_existed: false`; `200` for identical bytes with original metadata + `already_existed: true`; `400 invalid_document`; `413 payload_too_large`; `415 unsupported_document_format`; `422 document_parse_error` / `empty_document` / `validation_error`; `503 embedding_unavailable` / `storage_unavailable`; `500 internal_error`. |
+| `POST /search` | JSON `query` (1–4000 chars), optional `limit` (1–50, default 5), optional `filename`, optional UUID `document_id` | `200` `{query, results}` ordered by descending cosine similarity; `422 invalid_query` for whitespace-only queries; `422 validation_error` for malformed or unknown fields; `503 embedding_unavailable` / `storage_unavailable`; `500 internal_error`. |
+
+All non-success responses use `{"error": {"code", "message", "request_id", "details"}}`. Unknown routes and unsupported methods are wrapped by the same handlers (`404 not_found`, `405 method_not_allowed`). `details` lists field-level validation issues `{field, message, type}` when applicable. Every response carries `X-Request-ID`, which matches `error.request_id` on failures. See [ADR-0007](decisions/0007-http-retrieval-api-error-envelope-and-structured-logs.md).
 
 ## 5. Data and storage
 
@@ -191,10 +206,10 @@ Migrations live inside the package at `src/rag_platform/infrastructure/database/
 
 ## 6. Cross-cutting concerns
 
-- **Configuration:** `pydantic-settings` reads environment variables and `.env`; defaults are local-only. Chunking uses `CHUNK_SIZE` and `CHUNK_OVERLAP`; embeddings use `EMBEDDING_MODEL`, `EMBEDDING_DIMENSION`, and `EMBEDDING_BATCH_SIZE`. `.env` is ignored by Git; `.env.example` documents required values.
+- **Configuration:** `pydantic-settings` reads environment variables and `.env`; defaults are local-only. Chunking uses `CHUNK_SIZE` and `CHUNK_OVERLAP`; embeddings use `EMBEDDING_MODEL`, `EMBEDDING_DIMENSION`, and `EMBEDDING_BATCH_SIZE`; uploads are bounded by `MAX_UPLOAD_BYTES` (default 10 MiB). `.env` is ignored by Git; `.env.example` documents required values.
 - **Secrets:** never committed. AWS credentials, when supported, come from the standard AWS credential chain and are never stored in code or settings files.
-- **Logging:** standard logging configured from `LOG_LEVEL` today; structured request-scoped logging is planned for Day 04, with OpenTelemetry tracing in a later epic.
-- **Error handling:** standardised API error envelopes are planned for Day 04. Domain errors (`EmbeddingError`, `InvalidQueryError`, and ingestion errors) map to stable HTTP responses at the adapter boundary.
+- **Logging:** single-line JSON via `JsonFormatter` with UTC ISO-8601 timestamps and structured extras; Uvicorn loggers propagate through the same handler. Middleware assigns a per-request UUID, sets `X-Request-ID`, and logs method, path, status, and duration. Ingestion/retrieval logs record metadata and counts but never document content, query text, or result text. OpenTelemetry tracing remains planned for a later epic.
+- **Error handling:** every failure returns the stable `{"error": {code, message, request_id, details}}` envelope. Domain errors map to explicit HTTP status/code pairs at the API boundary (including `StorageError`/`EmbeddingError` → 503); request validation errors return 422 with field details; unexpected exceptions return a generic 500 and log the stack trace server-side only.
 - **Testing:** unit tests isolate the core with fake ports and never download embedding models; integration tests exercise real PDF/TXT loaders and PostgreSQL + pgvector through Compose (database tests skip when PostgreSQL is unavailable unless `REQUIRE_DATABASE=1`). No test may call a paid API.
 - **Cost control:** local models are the default; sentence-transformers runs on CPU and lazy-loads weights on first real use. Cloud adapters are explicit opt-ins and will be tested with fakes only.
 
@@ -210,3 +225,4 @@ The first release runs locally: Python process via `uv` plus PostgreSQL in Docke
 - [ADR-0004: PostgreSQL with pgvector as the initial store](decisions/0004-postgresql-pgvector-as-initial-store.md)
 - [ADR-0005: Content-addressed documents and deterministic ingestion](decisions/0005-content-addressed-documents-and-deterministic-ingestion.md)
 - [ADR-0006: Local sentence-transformers embeddings and exact cosine search](decisions/0006-local-embeddings-and-exact-cosine-search.md)
+- [ADR-0007: HTTP retrieval API, error envelope, and structured logging](decisions/0007-http-retrieval-api-error-envelope-and-structured-logs.md)

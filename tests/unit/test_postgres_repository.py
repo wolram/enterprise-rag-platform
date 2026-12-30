@@ -4,13 +4,14 @@ from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from typing import Any, cast
 
+import psycopg
 import pytest
 from psycopg import Connection
 
 from rag_platform.domain.entities.documents import Chunk, DocumentFormat, IngestedDocument
 from rag_platform.domain.entities.embeddings import Embedding
 from rag_platform.domain.entities.search import SearchFilters
-from rag_platform.domain.exceptions import EmbeddingError
+from rag_platform.domain.exceptions import EmbeddingError, StorageError
 from rag_platform.infrastructure.database import postgres as postgres_module
 from rag_platform.infrastructure.database.postgres import PostgresDocumentRepository
 
@@ -301,15 +302,46 @@ def test_search_validates_limit_and_query_embedding() -> None:
     assert connection.execute_calls == []
 
 
-def test_connection_errors_propagate() -> None:
+def _run_repository_operation(
+    repository: PostgresDocumentRepository,
+    operation: str,
+) -> object:
+    if operation == "find":
+        return repository.find_by_content_hash("a" * 64)
+    if operation == "save":
+        return repository.save(_document(), _embeddings())
+    return repository.search((1.0, 0.0))
+
+
+@pytest.mark.parametrize(
+    ("operation", "message"),
+    [
+        ("find", "Could not load stored document"),
+        ("save", "Could not persist document"),
+        ("search", "Could not search stored chunks"),
+    ],
+)
+def test_database_errors_are_wrapped_in_storage_error(operation: str, message: str) -> None:
     class FailingConnection(StubConnection):
         def execute(self, sql: str, params: Any = None) -> StubResult:
-            raise RuntimeError("database unavailable")
+            raise psycopg.OperationalError("database unavailable")
 
     connection = FailingConnection()
     repository, _ = _repository(connection)
 
-    with pytest.raises(RuntimeError, match="database unavailable"):
+    with pytest.raises(StorageError, match=message):
+        _run_repository_operation(repository, operation)
+
+
+def test_unexpected_connection_errors_are_not_masked() -> None:
+    class FailingConnection(StubConnection):
+        def execute(self, sql: str, params: Any = None) -> StubResult:
+            raise RuntimeError("unexpected bug")
+
+    connection = FailingConnection()
+    repository, _ = _repository(connection)
+
+    with pytest.raises(RuntimeError, match="unexpected bug"):
         repository.find_by_content_hash("a" * 64)
 
 
